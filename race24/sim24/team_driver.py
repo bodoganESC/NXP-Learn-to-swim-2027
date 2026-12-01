@@ -17,7 +17,7 @@ class TeamDriver(Driver):
         self.kd = 0.2  # Derivative gain (amortizeaza oscilatiile)
 
         # Variabile de stare pentru PID
-        self.prev_error = 0.0
+        self.prev_error = None
         self.integral = 0.0
     # Octav o sa se ocupe aici de partea de calcul al pozitiei x (stanga dreapta) care va fi trimisa catre observe, momentan doar incearca sa duca spre mijlocul segmentului
     # si nu ia in calcul daca avem curba si se vede doar un segment, daca avem intersectie etc.
@@ -66,7 +66,10 @@ class TeamDriver(Driver):
             I = self.ki * self.integral
 
             # 3. Derivativ
-            derivative = (error - self.prev_error) / dt
+            if self.prev_error is None:
+                derivative = 0.0
+            else:
+                derivative = (error - self.prev_error) / dt
             D = self.kd * derivative
 
             # Atentie la semn: minus (-) pentru ca target_x > 0 (dreapta) cere curbura negativa
@@ -83,7 +86,7 @@ class TeamDriver(Driver):
             self.prev_error = error
         else:
             # Daca pierdem linia, resetam memoria PID-ului ca sa nu bruscheze cand o regaseste
-            self.prev_error = 0.0
+            self.prev_error = None
             self.integral = 0.0
             self.speed = 0.2
             self.steer = 0.0
