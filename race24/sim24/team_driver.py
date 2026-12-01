@@ -54,8 +54,10 @@ class TeamDriver(Driver):
                 break
             checked += 1
 
-            sum_x += p_start[0] + p_end[0]
-            count += 2
+            p0 = car.calibration_pattern.cam_coord_to_orto_m(line[1], line[2])
+            p1 = car.calibration_pattern.cam_coord_to_orto_m(line[3], line[4])
+            x0, y0 = p0[0], p0[1]
+            x1, y1 = p1[0], p1[1]
 
             # Orientam segmentul dinspre masina spre inainte (y0 <= y1)
             if y0 > y1:
