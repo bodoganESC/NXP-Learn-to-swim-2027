@@ -19,6 +19,7 @@ class TeamDriver(Driver):
         self.lookahead_floor_m = 0.25
         self.lookahead_clamp_max_m = 0.58
         self.lookahead_speed_gain = 0.25
+        self.outer_wall_offset_scale = 0.75
 
         # Speed (constant while tuning)
         self.speed_const = 0.6
@@ -29,9 +30,9 @@ class TeamDriver(Driver):
 
         # Pure Pursuit + filtered derivative damping
         self.k_pp = 1.0    # Pure pursuit gain
-        self.kd = 0.8  # Derivative gain (amortizeaza oscilatiile)
+        self.kd = 0.06  # Derivative gain (amortizeaza oscilatiile)
         self.d_alpha = 0.45
-        self.max_tangent_adv_m = 0.05
+        self.max_tangent_adv_m = 0.12
 
         # Lost-line handling
         self.lost_frames = 0
@@ -232,8 +233,11 @@ class TeamDriver(Driver):
 
         if has_left:
             # Proiectam centrul la +0.275 m spre dreapta si avansam pe tangenta spre lookahead
-            cx = left_x + left_nx * HALF_TRACK_M
-            cy = left_y + left_ny * HALF_TRACK_M
+            offset = HALF_TRACK_M
+            if self.steer < -0.5 * MAX_CURVATURE:
+                offset *= self.outer_wall_offset_scale
+            cx = left_x + left_nx * offset
+            cy = left_y + left_ny * offset
             adv = lookahead_y - cy
             if adv < 0.0:
                 adv = 0.0
@@ -243,8 +247,11 @@ class TeamDriver(Driver):
 
         if has_right:
             # Proiectam centrul la -0.275 m spre stanga si avansam pe tangenta spre lookahead
-            cx = right_x - right_nx * HALF_TRACK_M
-            cy = right_y - right_ny * HALF_TRACK_M
+            offset = HALF_TRACK_M
+            if self.steer > 0.5 * MAX_CURVATURE:
+                offset *= self.outer_wall_offset_scale
+            cx = right_x - right_nx * offset
+            cy = right_y - right_ny * offset
             adv = lookahead_y - cy
             if adv < 0.0:
                 adv = 0.0
