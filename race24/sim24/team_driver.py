@@ -26,7 +26,7 @@ class TeamDriver(Driver):
         self.k_pp = 1.0    # Pure pursuit gain
         self.kd = 0.8  # Derivative gain (amortizeaza oscilatiile)
         self.d_alpha = 0.45
-        self.max_tangent_adv_m = 0.14
+        self.self.max_tangent_adv_m = 0.14
 
         # Controller state
         self.prev_error = None
@@ -43,7 +43,7 @@ class TeamDriver(Driver):
         """Isolated speed boundry for longitudinal profile integration"""
         return self.speed_const
     
-    def _compute_target_x(self, car, lines_info):
+    def _compute_target_x(self, car, lines_info, lookahead_y):
         """
         Calculeaza pozitia laterala tinta target_x (m) fata de puntea spate
         (negativ = stanga, pozitiv = dreapta), selectand cea mai buna margine
@@ -57,14 +57,12 @@ class TeamDriver(Driver):
         MIN_Y_M = 0.12                       # Ignora segmente prea aproape de masina
         MAX_START_Y_M = 1.10                 # Ignora segmente care incep prea departe
         MAX_BASE_X_M = 0.75                  # Respinge alte portiuni de pista din lateral
-        LOOKAHEAD_Y_M = 0.50                 # Distanta in fata la care evaluam banda
         HORIZ_ANGLE_RAD = 1.22               # ~70 deg fata de directia de mers (+Y)
         START_BAR_MAX_LEN_M = 0.18           # Lungime maxima pt. marcajele de start
         START_BAR_MAX_X_M = 0.26             # Pozitie laterala maxima pt. linia de start
         MIN_LANE_WIDTH_M = 0.30              # Latime minima valida intre doua margini
         MAX_LANE_WIDTH_M = 0.85              # Latime maxima valida intre doua margini
         MAX_Y_DIFF_M = 0.25                  # Diferenta maxima de distanta intre stanga si dreapta
-        MAX_TANGENT_ADV_M = 0.25             # Avans pe tangenta in curbe stranse cu 1 margine
 
         # Pasul 1: numaram segmentele longitudinale ca sa ignoram ramurile orizontale
         # din intersectii fara sa ramanem fara repere in curbele ac de par
@@ -102,6 +100,7 @@ class TeamDriver(Driver):
         left_nx = 0.0
         left_ny = 0.0
         left_tx = 0.0
+        left_ty = 0.0
 
         has_right = False
         best_right_cost = 1e9
@@ -110,6 +109,7 @@ class TeamDriver(Driver):
         right_nx = 0.0
         right_ny = 0.0
         right_tx = 0.0
+        right_ty = 0.0
 
         checked = 0
         for line in lines_info:
@@ -151,13 +151,13 @@ class TeamDriver(Driver):
             if abs(x0) > MAX_BASE_X_M:
                 continue
 
-            # Evaluam segmentul in punctul cel mai apropiat de LOOKAHEAD_Y_M
-            if LOOKAHEAD_Y_M <= y0:
+            # Evaluam segmentul in punctul cel mai apropiat de lookahead_y
+            if lookahead_y <= y0:
                 t = 0.0
-            elif LOOKAHEAD_Y_M >= y1:
+            elif lookahead_y >= y1:
                 t = 1.0
             elif dy > 1e-6:
-                t = (LOOKAHEAD_Y_M - y0) / dy
+                t = (lookahead_y - y0) / dy
             else:
                 t = 0.5
 
@@ -178,10 +178,10 @@ class TeamDriver(Driver):
             else:
                 is_left = x0 < 0.0
 
-            # Cost mic = aproape de LOOKAHEAD_Y_M, aproape de pozitia normala a marginii si segment lung
+            # Cost mic = aproape de lookahead_y, aproape de pozitia normala a marginii si segment lung
             len_bonus = seg_len if seg_len < 0.5 else 0.5
             if is_left:
-                cost = 2.0 * abs(y_eval - LOOKAHEAD_Y_M) + abs(x0 + HALF_TRACK_M) - 0.3 * len_bonus
+                cost = 2.0 * abs(y_eval - lookahead_y) + abs(x0 + HALF_TRACK_M) - 0.3 * len_bonus
                 if cost < best_left_cost:
                     best_left_cost = cost
                     has_left = True
@@ -190,8 +190,9 @@ class TeamDriver(Driver):
                     left_nx = nx
                     left_ny = ny
                     left_tx = tx
+                    left_ty = ty
             else:
-                cost = 2.0 * abs(y_eval - LOOKAHEAD_Y_M) + abs(x0 - HALF_TRACK_M) - 0.3 * len_bonus
+                cost = 2.0 * abs(y_eval - lookahead_y) + abs(x0 - HALF_TRACK_M) - 0.3 * len_bonus
                 if cost < best_right_cost:
                     best_right_cost = cost
                     has_right = True
@@ -200,6 +201,7 @@ class TeamDriver(Driver):
                     right_nx = nx
                     right_ny = ny
                     right_tx = tx
+                    right_ty = ty
 
         # Pasul 3: calculam centrul benzii din cele 2 margini sau din singura margine valida
         if has_left and has_right:
@@ -220,23 +222,23 @@ class TeamDriver(Driver):
             # Proiectam centrul la +0.275 m spre dreapta si avansam pe tangenta spre lookahead
             cx = left_x + left_nx * HALF_TRACK_M
             cy = left_y + left_ny * HALF_TRACK_M
-            adv = LOOKAHEAD_Y_M - cy
+            adv = lookahead_y - cy
             if adv < 0.0:
                 adv = 0.0
-            elif adv > MAX_TANGENT_ADV_M:
-                adv = MAX_TANGENT_ADV_M
-            return cx + left_tx * adv
+            elif adv > self.max_tangent_adv_m:
+                adv = self.max_tangent_adv_m
+            return cx + left_tx * adv, cy + left_ty * adv
 
         if has_right:
             # Proiectam centrul la -0.275 m spre stanga si avansam pe tangenta spre lookahead
             cx = right_x - right_nx * HALF_TRACK_M
             cy = right_y - right_ny * HALF_TRACK_M
-            adv = LOOKAHEAD_Y_M - cy
+            adv = lookahead_y - cy
             if adv < 0.0:
                 adv = 0.0
-            elif adv > MAX_TANGENT_ADV_M:
-                adv = MAX_TANGENT_ADV_M
-            return cx + right_tx * adv
+            elif adv > self.max_tangent_adv_m:
+                adv = self.max_tangent_adv_m
+            return cx + right_tx * adv, cy + right_ty * adv
 
         return None
 
