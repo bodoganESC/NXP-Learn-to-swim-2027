@@ -42,6 +42,14 @@ class TeamDriver(Driver):
 
         ld = self.lookahead_min_m + (self.lookahead_max_m - self.lookahead_min_m) * authority
         return max(self.lookahead_min_m, min(ld, self.lookahead_clamp_max_m))
+
+    # Functie izolata de target speed pentru Andrei sa implementeze speed scheduler
+    def _compute_target_speed(self, steer_curvature, target_x, target_y):
+        """Isolated speed boundry for longitudinal profile integration"""
+        steer_ratio = min(abs(steer_curvature) / MAX_CURVATURE, 1.0)
+        v_max = 1.15
+        v_min = 0.48
+        return v_max - (v_max - v_min) * (steer_ratio ** 1.5)
     
     def _compute_target_x(self, car, lines_info):
         """
