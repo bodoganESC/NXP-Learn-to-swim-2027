@@ -2,6 +2,7 @@ import math
 from model import Driver
 
 TRACK_WIDTH_M = 0.550   # Full track width in meters
+HALF_TRACK_M = TRACK_WIDTH_M * 0.5   # 0.275 m (jumatate din latimea pistei)
 MIN_TURN_RADIUS_M = 0.47    # SteeringAckerman min_radius
 MAX_CURVATURE = 1.0 / MIN_TURN_RADIUS_M
 BASE_SPEED_MPS = 1.0    # max = 5.0 in Traction
@@ -16,12 +17,13 @@ class TeamDriver(Driver):
         self.lookahead_min_m = 0.30
         self.lookahead_max_m = 0.55
         self.lookahead_clamp_max_m = 0.58
-        self.v_ref_min_mps = 0.45
-        self.v_ref_max_mps = 1.25
-        self.steer_lookahead_weight = 0.85
+        self.lookahead_speed_gain = 0.25
+
+        # Speed (constant while tuning)
+        self.speed_const = 0.6
 
         # Pure Pursuit + filtered derivative damping
-        self.k_pp = 1.10    # Pure pursuit gain (Adjusted geometrically to overshoot)
+        self.k_pp = 1.0    # Pure pursuit gain
         self.kd = 0.8  # Derivative gain (amortizeaza oscilatiile)
         self.d_alpha = 0.45
         self.max_tangent_adv_m = 0.14
@@ -33,23 +35,13 @@ class TeamDriver(Driver):
 
     def _compute_lookahead_y(self, actual_speed_mps):
         """Continuous lookahead distance L_d in [0.30, 0.58] m."""
-        v_span = self.v_ref_max_mps - self.v_ref_min_mps
-        u_v = (actual_speed_mps - self.v_ref_min_mps) / v_span
-        u_v = max(0.0, min(u_v, 1.0))   # Normalized velocity factor
-
-        steer_ratio = min(abs(self.steer) / MAX_CURVATURE, 1.0)
-        authority = u_v * (1.0 - self.steer_lookahead_weight * steer_ratio)
-
-        ld = self.lookahead_min_m + (self.lookahead_max_m - self.lookahead_min_m) * authority
+        ld = self.lookahead_min_m + self.lookahead_speed_gain * actual_speed_mps
         return max(self.lookahead_min_m, min(ld, self.lookahead_clamp_max_m))
 
     # Functie izolata de target speed pentru Andrei sa implementeze speed scheduler
     def _compute_target_speed(self, steer_curvature, target_x, target_y):
         """Isolated speed boundry for longitudinal profile integration"""
-        steer_ratio = min(abs(steer_curvature) / MAX_CURVATURE, 1.0)
-        v_max = 1.15
-        v_min = 0.48
-        return v_max - (v_max - v_min) * (steer_ratio ** 1.5)
+        return self.speed_const
     
     def _compute_target_x(self, car, lines_info):
         """
@@ -60,7 +52,6 @@ class TeamDriver(Driver):
         if not lines_info or car.calibration_pattern.M is None:
             return None
 
-        HALF_TRACK_M = TRACK_WIDTH_M * 0.5   # 0.275 m (jumatate din latimea pistei)
         MAX_SEGMENTS = 16                    # Limita fixa de segmente (portare in C)
         MIN_SEG_LEN_M = 0.06                 # Ignora segmentele scurte de zgomot
         MIN_Y_M = 0.12                       # Ignora segmente prea aproape de masina
