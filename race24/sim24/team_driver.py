@@ -16,17 +16,26 @@ class TeamDriver(Driver):
         # Dynamic lookahead bounds
         self.lookahead_min_m = 0.30
         self.lookahead_max_m = 0.55
+        self.lookahead_floor_m = 0.25
         self.lookahead_clamp_max_m = 0.58
         self.lookahead_speed_gain = 0.25
 
         # Speed (constant while tuning)
         self.speed_const = 0.6
+        self.v_max = 0.8
+        self.v_min = 0.35
+        self.speed_curve_exp = 1.5
+        self.curve_shrink = 0.3    # Temporary
 
         # Pure Pursuit + filtered derivative damping
         self.k_pp = 1.0    # Pure pursuit gain
         self.kd = 0.8  # Derivative gain (amortizeaza oscilatiile)
         self.d_alpha = 0.45
-        self.max_tangent_adv_m = 0.14
+        self.max_tangent_adv_m = 0.05
+
+        # Lost-line handling
+        self.lost_frames = 0
+        self.hold_frames = 10
 
         # Controller state
         self.prev_target_x = None
@@ -36,13 +45,16 @@ class TeamDriver(Driver):
     def _compute_lookahead_y(self, actual_speed_mps):
         """Continuous lookahead distance L_d in [0.30, 0.58] m."""
         ld = self.lookahead_min_m + self.lookahead_speed_gain * actual_speed_mps
-        return max(self.lookahead_min_m, min(ld, self.lookahead_clamp_max_m))
+        steer_ratio = min(abs(self.steer) / MAX_CURVATURE, 1.0)
+        ld *= (1.0 - self.curve_shrink * steer_ratio)
+        return max(self.lookahead_floor_m, min(ld, self.lookahead_clamp_max_m))
 
     # Functie izolata de target speed pentru Andrei sa implementeze speed scheduler
     def _compute_target_speed(self, steer_curvature, target_x, target_y):
         """Isolated speed boundry for longitudinal profile integration"""
-        return self.speed_const
-    
+        steer_ratio = min(abs(steer_curvature) / MAX_CURVATURE, 1.0)
+        return self.v_max - (self.v_max - self.v_min) * (steer_ratio ** self.speed_curve_exp)
+
     def _compute_target_x(self, car, lines_info, lookahead_y):
         """
         Calculeaza pozitia laterala tinta target_x (m) fata de puntea spate
@@ -258,6 +270,8 @@ class TeamDriver(Driver):
         # Target point on the lane center (read-axle frame: +X right, +Y forward)
         target_x, target_y = self._compute_target_x(car, lines_info, lookahead_y)
 
+        # Temporary test for aiming outside the center on purpose
+        #target_x = target_x - math.copysign(min(abs(target_x), 0.05), target_x)
         if target_x is not None and target_y is not None:
             self.lost_frames = 0
 
@@ -280,6 +294,11 @@ class TeamDriver(Driver):
             self.speed = self._compute_target_speed(self.steer, target_x, target_y)
 
             self.prev_target_x = target_x
+
+            if abs(self.steer) > 0.8 * MAX_CURVATURE:
+                print(f"t={car.t:6.2f}  tx={target_x:+.3f} ty={target_y:.3f}  "
+                      f"Ld={lookahead_y:.2f}  steer={self.steer:+.2f}  v={car.motor.state:.2f} ")
+                print (f"steer_cmd={self.steer:+.2f} steer_act={car.steering.curvature_state:+.2f} tx={target_x:+.3f} ty={target_y:.3f}")
         else:
             # Line lost: hold the last steering for a few frames, then straighten
             self.lost_frames += 1
