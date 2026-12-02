@@ -210,7 +210,7 @@ class TeamDriver(Driver):
                 MIN_LANE_WIDTH_M <= lane_width <= MAX_LANE_WIDTH_M
                 and abs(left_y - right_y) <= MAX_Y_DIFF_M
             ):
-                return 0.5 * (left_x + right_x)
+                return 0.5 * (left_x + right_x), 0.5 * (left_y + right_y)
 
             # Daca marginile nu formeaza o banda coerenta, o pastram pe cea mai buna
             if best_left_cost <= best_right_cost:
@@ -240,7 +240,7 @@ class TeamDriver(Driver):
                 adv = self.max_tangent_adv_m
             return cx + right_tx * adv, cy + right_ty * adv
 
-        return None
+        return None, None
 
     # Andrei o sa se ocupe de partea de control, aici doar am implementat un P controller simplu pentru a demonstra cum se poate folosi pixy2_info pentru a calcula steer si speed.
     # Va trebui sa implementezi un PID controller (ai deja functia facuta in model.py sau in carsim.py) si sa modifici parametrii, vezi daca e mai bun PD fata de PID
@@ -251,46 +251,42 @@ class TeamDriver(Driver):
 
         vector_info, lines_info, intersection_info = pixy2_info
 
-        target_x = self._compute_target_x(car, lines_info)
+        lookahead_y = self._compute_lookahead_y(car.speed_mps)
 
-        if target_x is not None:
-            # Eroarea este direct target_x (vrem ca target_x sa fie 0.0, adica pe centrul masinii)
-            error = target_x
-            dt = 1.0 / 60.0  # observe() este apelata la ~60Hz
+        # Target point on the lane center (read-axle frame: +X right, +Y forward)
+        target_x, target_y = self._compute_target_x(car, lines_info, lookahead_y)
 
-            # 1. Proportional
-            P = self.kp * error
+        if target_x is not None and target_y is not None:
+            self.lost_frames = 0
 
-            # 2. Integral (cu protectie anti-windup)
-            self.integral += error * dt
-            self.integral = max(-0.5, min(self.integral, 0.5))
-            I = self.ki * self.integral
+            ld_sq = max(0.06, target_x * target_x + target_y * target_y)
+            kappa_pp = self.k_pp * (2.0 * target_x) / ld_sq
 
-            # 3. Derivativ
-            if self.prev_error is None:
-                derivative = 0.0
+            # Derivative damping (inactive while kd = 0.0)
+            if self.prev_target_x is None:
+                d_raw = 0.0
             else:
-                derivative = (error - self.prev_error) / dt
-            D = self.kd * derivative
+                d_raw = (target_x - self.prev_target_x) / car.dt_s
+            self.d_error_filt = self.d_alpha * d_raw + (1.0 - self.d_alpha) * self.d_error_filt
+            d_clamped = max(-1.5, min(self.d_error_filt, 1.5))
+            sat_fade = max(0.0, 1.0 - abs(self.steer) / MAX_CURVATURE)
+            kappa_d = self.kd * d_clamped * sat_fade
 
-            # Atentie la semn: minus (-) pentru ca target_x > 0 (dreapta) cere curbura negativa
-            raw_curvature = -(P + I + D)
-            
-            # Limitam curbura la maximul fizic al sasiului (SteeringAckerman)
+            # Target on the right = negative curvature ; clamp to chassis limit
+            raw_curvature = -(kappa_pp + kappa_d)
             self.steer = max(-MAX_CURVATURE, min(raw_curvature, MAX_CURVATURE))
+            self.speed = self._compute_target_speed(self.steer, target_x, target_y)
 
-            # Optional: incetinire usoara in curbe stranse in functie de cat de mult brachezi
-            steer_ratio = abs(self.steer) / MAX_CURVATURE
-            self.speed = BASE_SPEED_MPS * (1.0 - 0.35 * steer_ratio)
-
-            # Salvam eroarea pentru cadrul urmator
-            self.prev_error = error
+            self.prev_target_x = target_x
         else:
-            # Daca pierdem linia, resetam memoria PID-ului ca sa nu bruscheze cand o regaseste
-            self.prev_error = None
-            self.integral = 0.0
-            self.speed = 0.2
-            self.steer = 0.0
+            # Line lost: hold the last steering for a few frames, then straighten
+            self.lost_frames += 1
+            self.prev_target_x = None
+            self.d_error_filt = 0.0
+            if self.lost_frames > self.hold_frames:
+                self.steer *= 0.85
+            self.speed = 0.25
+
 
     def control(self, car):
         """Called every physics step (1000 Hz) by VirtualCar.step()."""
