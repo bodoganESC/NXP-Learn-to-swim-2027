@@ -26,10 +26,10 @@ class TeamDriver(Driver):
         self.k_pp = 1.0    # Pure pursuit gain
         self.kd = 0.8  # Derivative gain (amortizeaza oscilatiile)
         self.d_alpha = 0.45
-        self.self.max_tangent_adv_m = 0.14
+        self.max_tangent_adv_m = 0.14
 
         # Controller state
-        self.prev_error = None
+        self.prev_target_x = None
         self.d_error_filt = 0.0
 
 
@@ -249,9 +249,11 @@ class TeamDriver(Driver):
         if pixy2_info is None:
             return
 
+        dt = 1.0 / 60.0  # Assuming 60Hz camera frame rate
+
         vector_info, lines_info, intersection_info = pixy2_info
 
-        lookahead_y = self._compute_lookahead_y(car.speed_mps)
+        lookahead_y = self._compute_lookahead_y(car.motor.state)
 
         # Target point on the lane center (read-axle frame: +X right, +Y forward)
         target_x, target_y = self._compute_target_x(car, lines_info, lookahead_y)
@@ -266,7 +268,7 @@ class TeamDriver(Driver):
             if self.prev_target_x is None:
                 d_raw = 0.0
             else:
-                d_raw = (target_x - self.prev_target_x) / car.dt_s
+                d_raw = (target_x - self.prev_target_x) / dt
             self.d_error_filt = self.d_alpha * d_raw + (1.0 - self.d_alpha) * self.d_error_filt
             d_clamped = max(-1.5, min(self.d_error_filt, 1.5))
             sat_fade = max(0.0, 1.0 - abs(self.steer) / MAX_CURVATURE)
