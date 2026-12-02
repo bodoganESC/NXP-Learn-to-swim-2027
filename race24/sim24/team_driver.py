@@ -11,16 +11,38 @@ class TeamDriver(Driver):
         super().__init__(start_info)
         self.speed = 0.0    # m/s
         self.steer = 0.0    # curvature 1/r (0 = straight, + = left, - = right)
-      
-        self.kp = 10.3  # Proportional gain (ajustat in metri -> 1/r)
-        self.ki = 0.05  # Integral gain (tine-l 0.0 initial!)
-        self.kd = 0.2  # Derivative gain (amortizeaza oscilatiile)
 
-        # Variabile de stare pentru PID
+        # Dynamic lookahead bounds
+        self.lookahead_min_m = 0.30
+        self.lookahead_max_m = 0.55
+        self.lookahead_clamp_max_m = 0.58
+        self.v_ref_min_mps = 0.45
+        self.v_ref_max_mps = 1.25
+        self.steer_lookahead_weight = 0.85
+
+        # Pure Pursuit + filtered derivative damping
+        self.k_pp = 1.10    # Pure pursuit gain (Adjusted geometrically to overshoot)
+        self.kd = 0.8  # Derivative gain (amortizeaza oscilatiile)
+        self.d_alpha = 0.45
+        self.max_tangent_adv_m = 0.14
+
+        # Controller state
         self.prev_error = None
-        self.integral = 0.0
-    # Octav o sa se ocupe aici de partea de calcul al pozitiei x (stanga dreapta) care va fi trimisa catre observe, momentan doar incearca sa duca spre mijlocul segmentului
-    # si nu ia in calcul daca avem curba si se vede doar un segment, daca avem intersectie etc.
+        self.d_error_filt = 0.0
+
+
+    def _compute_lookahead_y(self, actual_speed_mps):
+        """Continuous lookahead distance L_d in [0.30, 0.58] m."""
+        v_span = self.v_ref_max_mps - self.v_ref_min_mps
+        u_v = (actual_speed_mps - self.v_ref_min_mps) / v_span
+        u_v = max(0.0, min(u_v, 1.0))   # Normalized velocity factor
+
+        steer_ratio = min(abs(self.steer) / MAX_CURVATURE, 1.0)
+        authority = u_v * (1.0 - self.steer_lookahead_weight * steer_ratio)
+
+        ld = self.lookahead_min_m + (self.lookahead_max_m - self.lookahead_min_m) * authority
+        return max(self.lookahead_min_m, min(ld, self.lookahead_clamp_max_m))
+    
     def _compute_target_x(self, car, lines_info):
         """
         Calculeaza pozitia laterala tinta target_x (m) fata de puntea spate
