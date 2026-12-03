@@ -14,12 +14,12 @@ class TeamDriver(Driver):
         self.steer = 0.0    # curvature 1/r (0 = straight, + = left, - = right)
 
         # Dynamic lookahead bounds
-        self.lookahead_min_m = 0.30
-        self.lookahead_max_m = 0.55
-        self.lookahead_floor_m = 0.25
-        self.lookahead_clamp_max_m = 0.58
-        self.lookahead_speed_gain = 0.25
-        self.outer_wall_offset_scale = 0.75
+        self.lookahead_min_m = 0.15
+        self.lookahead_max_m = 0.52
+        self.lookahead_floor_m = 0.27
+        self.lookahead_clamp_max_m = 0.55
+        self.lookahead_speed_gain = 0.18
+        self.outer_wall_offset_scale = 0.85
 
         # Speed (constant while tuning)
         self.speed_const = 0.6
@@ -29,10 +29,10 @@ class TeamDriver(Driver):
         self.curve_shrink = 0.3    # Temporary
 
         # Pure Pursuit + filtered derivative damping
-        self.k_pp = 1.0    # Pure pursuit gain
-        self.kd = 0.06  # Derivative gain (amortizeaza oscilatiile)
+        self.k_pp = 1.05    # Pure pursuit gain
+        self.kd = 0.08  # Derivative gain (amortizeaza oscilatiile)
         self.d_alpha = 0.45
-        self.max_tangent_adv_m = 0.12
+        self.max_tangent_adv_m = 0.08
 
         # Lost-line handling
         self.lost_frames = 0
@@ -75,7 +75,9 @@ class TeamDriver(Driver):
         START_BAR_MAX_X_M = 0.26             # Pozitie laterala maxima pt. linia de start
         MIN_LANE_WIDTH_M = 0.30              # Latime minima valida intre doua margini
         MAX_LANE_WIDTH_M = 0.85              # Latime maxima valida intre doua margini
-        MAX_Y_DIFF_M = 0.25                  # Diferenta maxima de distanta intre stanga si dreapta
+        MAX_Y_DIFF_M = 0.14                  # Diferenta maxima de distanta intre stanga si dreapta
+        MIN_PAIR_Y_M = 0.24                  # Floor for two-wall pairing before inner wall exits FOV
+        MIN_LONGITUDINAL_TY = 0.35           # Guard against dividing by near-zero ty
 
         # Pasul 1: numaram segmentele longitudinale ca sa ignoram ramurile orizontale
         # din intersectii fara sa ramanem fara repere in curbele ac de par
@@ -219,14 +221,30 @@ class TeamDriver(Driver):
         # Pasul 3: calculam centrul benzii din cele 2 margini sau din singura margine valida
         if has_left and has_right:
             lane_width = right_x - left_x
+            y_pair = min(left_y, right_y)
             if (
                 MIN_LANE_WIDTH_M <= lane_width <= MAX_LANE_WIDTH_M
                 and abs(left_y - right_y) <= MAX_Y_DIFF_M
+                and y_pair >= MIN_PAIR_Y_M
+                and abs(left_ty) > MIN_LONGITUDINAL_TY
+                and abs(right_ty) > MIN_LONGITUDINAL_TY
             ):
-                return 0.5 * (left_x + right_x), 0.5 * (left_y + right_y)
+                lx_pair = left_x + (left_tx / left_ty) * (y_pair - left_y)
+                rx_pair = right_x + (right_tx / right_ty) * (y_pair - right_y)
+                return 0.5 * (lx_pair + rx_pair), y_pair
 
             # Daca marginile nu formeaza o banda coerenta, o pastram pe cea mai buna
             if best_left_cost <= best_right_cost:
+                has_right = False
+            else:
+                has_left = False
+
+            # Drop the border closer to exiting FOV or higher in cost
+            if left_y < MIN_PAIR_Y_M:
+                has_left = False
+            elif right_y < MIN_PAIR_Y_M:
+                has_right = False
+            elif best_left_cost <= best_right_cost:
                 has_right = False
             else:
                 has_left = False
@@ -238,11 +256,7 @@ class TeamDriver(Driver):
                 offset *= self.outer_wall_offset_scale
             cx = left_x + left_nx * offset
             cy = left_y + left_ny * offset
-            adv = lookahead_y - cy
-            if adv < 0.0:
-                adv = 0.0
-            elif adv > self.max_tangent_adv_m:
-                adv = self.max_tangent_adv_m
+            adv = max(0.0, min(lookahead_y - cy, self.max_tangent_adv_m))
             return cx + left_tx * adv, cy + left_ty * adv
 
         if has_right:
@@ -252,11 +266,7 @@ class TeamDriver(Driver):
                 offset *= self.outer_wall_offset_scale
             cx = right_x - right_nx * offset
             cy = right_y - right_ny * offset
-            adv = lookahead_y - cy
-            if adv < 0.0:
-                adv = 0.0
-            elif adv > self.max_tangent_adv_m:
-                adv = self.max_tangent_adv_m
+            adv = max(0.0, min(lookahead_y - cy, self.max_tangent_adv_m))
             return cx + right_tx * adv, cy + right_ty * adv
 
         return None, None
