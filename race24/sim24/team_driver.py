@@ -2,6 +2,7 @@ import math
 from model import Driver
 
 TRACK_WIDTH_M = 0.550   # Full track width in meters
+HALF_TRACK_M = TRACK_WIDTH_M * 0.5   # 0.275 m (jumatate din latimea pistei)
 MIN_TURN_RADIUS_M = 0.47    # SteeringAckerman min_radius
 MAX_CURVATURE = 1.0 / MIN_TURN_RADIUS_M
 BASE_SPEED_MPS = 1.0    # max = 5.0 in Traction
@@ -11,17 +12,51 @@ class TeamDriver(Driver):
         super().__init__(start_info)
         self.speed = 0.0    # m/s
         self.steer = 0.0    # curvature 1/r (0 = straight, + = left, - = right)
-      
-        self.kp = 10.3  # Proportional gain (ajustat in metri -> 1/r)
-        self.ki = 0.05  # Integral gain (tine-l 0.0 initial!)
-        self.kd = 0.2  # Derivative gain (amortizeaza oscilatiile)
 
-        # Variabile de stare pentru PID
-        self.prev_error = None
-        self.integral = 0.0
-    # Octav o sa se ocupe aici de partea de calcul al pozitiei x (stanga dreapta) care va fi trimisa catre observe, momentan doar incearca sa duca spre mijlocul segmentului
-    # si nu ia in calcul daca avem curba si se vede doar un segment, daca avem intersectie etc.
-    def _compute_target_x(self, car, lines_info):
+        # Dynamic lookahead bounds
+        self.lookahead_min_m = 0.15
+        self.lookahead_max_m = 0.52
+        self.lookahead_floor_m = 0.27
+        self.lookahead_clamp_max_m = 0.55
+        self.lookahead_speed_gain = 0.18
+        self.outer_wall_offset_scale = 0.85
+
+        # Speed (constant while tuning)
+        self.speed_const = 0.6
+        self.v_max = 0.8
+        self.v_min = 0.35
+        self.speed_curve_exp = 1.5
+        self.curve_shrink = 0.3    # Temporary
+
+        # Pure Pursuit + filtered derivative damping
+        self.k_pp = 1.05    # Pure pursuit gain
+        self.kd = 0.08  # Derivative gain (amortizeaza oscilatiile)
+        self.d_alpha = 0.45
+        self.max_tangent_adv_m = 0.08
+
+        # Lost-line handling
+        self.lost_frames = 0
+        self.hold_frames = 10
+
+        # Controller state
+        self.prev_target_x = None
+        self.d_error_filt = 0.0
+
+
+    def _compute_lookahead_y(self, actual_speed_mps):
+        """Continuous lookahead distance L_d in [0.30, 0.58] m."""
+        ld = self.lookahead_min_m + self.lookahead_speed_gain * actual_speed_mps
+        steer_ratio = min(abs(self.steer) / MAX_CURVATURE, 1.0)
+        ld *= (1.0 - self.curve_shrink * steer_ratio)
+        return max(self.lookahead_floor_m, min(ld, self.lookahead_clamp_max_m))
+
+    # Functie izolata de target speed pentru Andrei sa implementeze speed scheduler
+    def _compute_target_speed(self, steer_curvature, target_x, target_y):
+        """Isolated speed boundry for longitudinal profile integration"""
+        steer_ratio = min(abs(steer_curvature) / MAX_CURVATURE, 1.0)
+        return self.v_max - (self.v_max - self.v_min) * (steer_ratio ** self.speed_curve_exp)
+
+    def _compute_target_x(self, car, lines_info, lookahead_y):
         """
         Calculeaza pozitia laterala tinta target_x (m) fata de puntea spate
         (negativ = stanga, pozitiv = dreapta), selectand cea mai buna margine
@@ -30,20 +65,19 @@ class TeamDriver(Driver):
         if not lines_info or car.calibration_pattern.M is None:
             return None
 
-        HALF_TRACK_M = TRACK_WIDTH_M * 0.5   # 0.275 m (jumatate din latimea pistei)
         MAX_SEGMENTS = 16                    # Limita fixa de segmente (portare in C)
         MIN_SEG_LEN_M = 0.06                 # Ignora segmentele scurte de zgomot
         MIN_Y_M = 0.12                       # Ignora segmente prea aproape de masina
         MAX_START_Y_M = 1.10                 # Ignora segmente care incep prea departe
         MAX_BASE_X_M = 0.75                  # Respinge alte portiuni de pista din lateral
-        LOOKAHEAD_Y_M = 0.50                 # Distanta in fata la care evaluam banda
         HORIZ_ANGLE_RAD = 1.22               # ~70 deg fata de directia de mers (+Y)
         START_BAR_MAX_LEN_M = 0.18           # Lungime maxima pt. marcajele de start
         START_BAR_MAX_X_M = 0.26             # Pozitie laterala maxima pt. linia de start
         MIN_LANE_WIDTH_M = 0.30              # Latime minima valida intre doua margini
         MAX_LANE_WIDTH_M = 0.85              # Latime maxima valida intre doua margini
-        MAX_Y_DIFF_M = 0.25                  # Diferenta maxima de distanta intre stanga si dreapta
-        MAX_TANGENT_ADV_M = 0.25             # Avans pe tangenta in curbe stranse cu 1 margine
+        MAX_Y_DIFF_M = 0.14                  # Diferenta maxima de distanta intre stanga si dreapta
+        MIN_PAIR_Y_M = 0.24                  # Floor for two-wall pairing before inner wall exits FOV
+        MIN_LONGITUDINAL_TY = 0.35           # Guard against dividing by near-zero ty
 
         # Pasul 1: numaram segmentele longitudinale ca sa ignoram ramurile orizontale
         # din intersectii fara sa ramanem fara repere in curbele ac de par
@@ -81,6 +115,7 @@ class TeamDriver(Driver):
         left_nx = 0.0
         left_ny = 0.0
         left_tx = 0.0
+        left_ty = 0.0
 
         has_right = False
         best_right_cost = 1e9
@@ -89,6 +124,7 @@ class TeamDriver(Driver):
         right_nx = 0.0
         right_ny = 0.0
         right_tx = 0.0
+        right_ty = 0.0
 
         checked = 0
         for line in lines_info:
@@ -130,13 +166,13 @@ class TeamDriver(Driver):
             if abs(x0) > MAX_BASE_X_M:
                 continue
 
-            # Evaluam segmentul in punctul cel mai apropiat de LOOKAHEAD_Y_M
-            if LOOKAHEAD_Y_M <= y0:
+            # Evaluam segmentul in punctul cel mai apropiat de lookahead_y
+            if lookahead_y <= y0:
                 t = 0.0
-            elif LOOKAHEAD_Y_M >= y1:
+            elif lookahead_y >= y1:
                 t = 1.0
             elif dy > 1e-6:
-                t = (LOOKAHEAD_Y_M - y0) / dy
+                t = (lookahead_y - y0) / dy
             else:
                 t = 0.5
 
@@ -157,10 +193,10 @@ class TeamDriver(Driver):
             else:
                 is_left = x0 < 0.0
 
-            # Cost mic = aproape de LOOKAHEAD_Y_M, aproape de pozitia normala a marginii si segment lung
+            # Cost mic = aproape de lookahead_y, aproape de pozitia normala a marginii si segment lung
             len_bonus = seg_len if seg_len < 0.5 else 0.5
             if is_left:
-                cost = 2.0 * abs(y_eval - LOOKAHEAD_Y_M) + abs(x0 + HALF_TRACK_M) - 0.3 * len_bonus
+                cost = 2.0 * abs(y_eval - lookahead_y) + abs(x0 + HALF_TRACK_M) - 0.3 * len_bonus
                 if cost < best_left_cost:
                     best_left_cost = cost
                     has_left = True
@@ -169,8 +205,9 @@ class TeamDriver(Driver):
                     left_nx = nx
                     left_ny = ny
                     left_tx = tx
+                    left_ty = ty
             else:
-                cost = 2.0 * abs(y_eval - LOOKAHEAD_Y_M) + abs(x0 - HALF_TRACK_M) - 0.3 * len_bonus
+                cost = 2.0 * abs(y_eval - lookahead_y) + abs(x0 - HALF_TRACK_M) - 0.3 * len_bonus
                 if cost < best_right_cost:
                     best_right_cost = cost
                     has_right = True
@@ -179,15 +216,22 @@ class TeamDriver(Driver):
                     right_nx = nx
                     right_ny = ny
                     right_tx = tx
+                    right_ty = ty
 
         # Pasul 3: calculam centrul benzii din cele 2 margini sau din singura margine valida
         if has_left and has_right:
             lane_width = right_x - left_x
+            y_pair = min(left_y, right_y)
             if (
                 MIN_LANE_WIDTH_M <= lane_width <= MAX_LANE_WIDTH_M
                 and abs(left_y - right_y) <= MAX_Y_DIFF_M
+                and y_pair >= MIN_PAIR_Y_M
+                and abs(left_ty) > MIN_LONGITUDINAL_TY
+                and abs(right_ty) > MIN_LONGITUDINAL_TY
             ):
-                return 0.5 * (left_x + right_x)
+                lx_pair = left_x + (left_tx / left_ty) * (y_pair - left_y)
+                rx_pair = right_x + (right_tx / right_ty) * (y_pair - right_y)
+                return 0.5 * (lx_pair + rx_pair), y_pair
 
             # Daca marginile nu formeaza o banda coerenta, o pastram pe cea mai buna
             if best_left_cost <= best_right_cost:
@@ -195,29 +239,37 @@ class TeamDriver(Driver):
             else:
                 has_left = False
 
+            # Drop the border closer to exiting FOV or higher in cost
+            if left_y < MIN_PAIR_Y_M:
+                has_left = False
+            elif right_y < MIN_PAIR_Y_M:
+                has_right = False
+            elif best_left_cost <= best_right_cost:
+                has_right = False
+            else:
+                has_left = False
+
         if has_left:
             # Proiectam centrul la +0.275 m spre dreapta si avansam pe tangenta spre lookahead
-            cx = left_x + left_nx * HALF_TRACK_M
-            cy = left_y + left_ny * HALF_TRACK_M
-            adv = LOOKAHEAD_Y_M - cy
-            if adv < 0.0:
-                adv = 0.0
-            elif adv > MAX_TANGENT_ADV_M:
-                adv = MAX_TANGENT_ADV_M
-            return cx + left_tx * adv
+            offset = HALF_TRACK_M
+            if self.steer < -0.5 * MAX_CURVATURE:
+                offset *= self.outer_wall_offset_scale
+            cx = left_x + left_nx * offset
+            cy = left_y + left_ny * offset
+            adv = max(0.0, min(lookahead_y - cy, self.max_tangent_adv_m))
+            return cx + left_tx * adv, cy + left_ty * adv
 
         if has_right:
             # Proiectam centrul la -0.275 m spre stanga si avansam pe tangenta spre lookahead
-            cx = right_x - right_nx * HALF_TRACK_M
-            cy = right_y - right_ny * HALF_TRACK_M
-            adv = LOOKAHEAD_Y_M - cy
-            if adv < 0.0:
-                adv = 0.0
-            elif adv > MAX_TANGENT_ADV_M:
-                adv = MAX_TANGENT_ADV_M
-            return cx + right_tx * adv
+            offset = HALF_TRACK_M
+            if self.steer > 0.5 * MAX_CURVATURE:
+                offset *= self.outer_wall_offset_scale
+            cx = right_x - right_nx * offset
+            cy = right_y - right_ny * offset
+            adv = max(0.0, min(lookahead_y - cy, self.max_tangent_adv_m))
+            return cx + right_tx * adv, cy + right_ty * adv
 
-        return None
+        return None, None
 
     # Andrei o sa se ocupe de partea de control, aici doar am implementat un P controller simplu pentru a demonstra cum se poate folosi pixy2_info pentru a calcula steer si speed.
     # Va trebui sa implementezi un PID controller (ai deja functia facuta in model.py sau in carsim.py) si sa modifici parametrii, vezi daca e mai bun PD fata de PID
@@ -226,48 +278,53 @@ class TeamDriver(Driver):
         if pixy2_info is None:
             return
 
+        dt = 1.0 / 60.0  # Assuming 60Hz camera frame rate
+
         vector_info, lines_info, intersection_info = pixy2_info
 
-        target_x = self._compute_target_x(car, lines_info)
+        lookahead_y = self._compute_lookahead_y(car.motor.state)
 
-        if target_x is not None:
-            # Eroarea este direct target_x (vrem ca target_x sa fie 0.0, adica pe centrul masinii)
-            error = target_x
-            dt = 1.0 / 60.0  # observe() este apelata la ~60Hz
+        # Target point on the lane center (read-axle frame: +X right, +Y forward)
+        target_x, target_y = self._compute_target_x(car, lines_info, lookahead_y)
 
-            # 1. Proportional
-            P = self.kp * error
+        # Temporary test for aiming outside the center on purpose
+        #target_x = target_x - math.copysign(min(abs(target_x), 0.05), target_x)
+        if target_x is not None and target_y is not None:
+            self.lost_frames = 0
 
-            # 2. Integral (cu protectie anti-windup)
-            self.integral += error * dt
-            self.integral = max(-0.5, min(self.integral, 0.5))
-            I = self.ki * self.integral
+            ld_sq = max(0.06, target_x * target_x + target_y * target_y)
+            kappa_pp = self.k_pp * (2.0 * target_x) / ld_sq
 
-            # 3. Derivativ
-            if self.prev_error is None:
-                derivative = 0.0
+            # Derivative damping (inactive while kd = 0.0)
+            if self.prev_target_x is None:
+                d_raw = 0.0
             else:
-                derivative = (error - self.prev_error) / dt
-            D = self.kd * derivative
+                d_raw = (target_x - self.prev_target_x) / dt
+            self.d_error_filt = self.d_alpha * d_raw + (1.0 - self.d_alpha) * self.d_error_filt
+            d_clamped = max(-1.5, min(self.d_error_filt, 1.5))
+            sat_fade = max(0.0, 1.0 - abs(self.steer) / MAX_CURVATURE)
+            kappa_d = self.kd * d_clamped * sat_fade
 
-            # Atentie la semn: minus (-) pentru ca target_x > 0 (dreapta) cere curbura negativa
-            raw_curvature = -(P + I + D)
-            
-            # Limitam curbura la maximul fizic al sasiului (SteeringAckerman)
+            # Target on the right = negative curvature ; clamp to chassis limit
+            raw_curvature = -(kappa_pp + kappa_d)
             self.steer = max(-MAX_CURVATURE, min(raw_curvature, MAX_CURVATURE))
+            self.speed = self._compute_target_speed(self.steer, target_x, target_y)
 
-            # Optional: incetinire usoara in curbe stranse in functie de cat de mult brachezi
-            steer_ratio = abs(self.steer) / MAX_CURVATURE
-            self.speed = BASE_SPEED_MPS * (1.0 - 0.35 * steer_ratio)
+            self.prev_target_x = target_x
 
-            # Salvam eroarea pentru cadrul urmator
-            self.prev_error = error
+            if abs(self.steer) > 0.8 * MAX_CURVATURE:
+                print(f"t={car.t:6.2f}  tx={target_x:+.3f} ty={target_y:.3f}  "
+                      f"Ld={lookahead_y:.2f}  steer={self.steer:+.2f}  v={car.motor.state:.2f} ")
+                print (f"steer_cmd={self.steer:+.2f} steer_act={car.steering.curvature_state:+.2f} tx={target_x:+.3f} ty={target_y:.3f}")
         else:
-            # Daca pierdem linia, resetam memoria PID-ului ca sa nu bruscheze cand o regaseste
-            self.prev_error = None
-            self.integral = 0.0
-            self.speed = 0.2
-            self.steer = 0.0
+            # Line lost: hold the last steering for a few frames, then straighten
+            self.lost_frames += 1
+            self.prev_target_x = None
+            self.d_error_filt = 0.0
+            if self.lost_frames > self.hold_frames:
+                self.steer *= 0.85
+            self.speed = 0.25
+
 
     def control(self, car):
         """Called every physics step (1000 Hz) by VirtualCar.step()."""
