@@ -1,11 +1,21 @@
 import math
 from model import Driver
+from telemetry import Telemetry
 
 TRACK_WIDTH_M = 0.550   # Full track width in meters
 HALF_TRACK_M = TRACK_WIDTH_M * 0.5   # 0.275 m (jumatate din latimea pistei)
 MIN_TURN_RADIUS_M = 0.47    # SteeringAckerman min_radius
 MAX_CURVATURE = 1.0 / MIN_TURN_RADIUS_M
 BASE_SPEED_MPS = 1.0    # max = 5.0 in Traction
+
+CONSOLE_OUTPUT = {
+    "show_error": True,           # Eroarea fata de centru (m si %)
+    "show_kinematics": False,     # Viteza si unghiul/curbura de viraj
+    "show_center_status": True,   # Cat timp a stat pe linia de centru
+    "show_curve_events": True,    # Alerta la fiecare curba
+    "show_intersections": True,   # Alerta la fiecare intersectie
+    "print_every_n_frames": 20    # Cat de des afiseaza starea (20 cadre = de 3 ori pe secunda)
+}
 
 class TeamDriver(Driver):
     def __init__(self, start_info):
