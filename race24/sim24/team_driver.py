@@ -14,8 +14,10 @@ CONSOLE_OUTPUT = {
     "show_center_status": True,   # Cat timp a stat pe linia de centru
     "show_curve_events": True,    # Alerta la fiecare curba
     "show_intersections": True,   # Alerta la fiecare intersectie
+    "show_lap_times": True,       # Timpul la finalul fiecarui lap
     "print_every_n_frames": 20    # Cat de des afiseaza starea (20 cadre = de 3 ori pe secunda)
 }
+
 
 class TeamDriver(Driver):
     def __init__(self, start_info):
@@ -52,6 +54,11 @@ class TeamDriver(Driver):
         self.prev_target_x = None
         self.d_error_filt = 0.0
 
+        # Telemetrie
+        self.telemetry = Telemetry(
+            track_width_m=TRACK_WIDTH_M,
+            console_config=CONSOLE_OUTPUT
+        )
 
     def _compute_lookahead_y(self, actual_speed_mps):
         """Continuous lookahead distance L_d in [0.30, 0.58] m."""
@@ -73,7 +80,7 @@ class TeamDriver(Driver):
         stanga si/sau dreapta la distanta de lookahead.
         """
         if not lines_info or car.calibration_pattern.M is None:
-            return None
+            return None, None
 
         MAX_SEGMENTS = 16                    # Limita fixa de segmente (portare in C)
         MIN_SEG_LEN_M = 0.06                 # Ignora segmentele scurte de zgomot
@@ -281,9 +288,7 @@ class TeamDriver(Driver):
 
         return None, None
 
-    # Andrei o sa se ocupe de partea de control, aici doar am implementat un P controller simplu pentru a demonstra cum se poate folosi pixy2_info pentru a calcula steer si speed.
-    # Va trebui sa implementezi un PID controller (ai deja functia facuta in model.py sau in carsim.py) si sa modifici parametrii, vezi daca e mai bun PD fata de PID
-    def observe(self, car, pixy2_info = None):
+    def observe(self, car, pixy2_info=None):
         """Called every camera frame (~60Hz) by carsim.py"""
         if pixy2_info is None:
             return
@@ -294,11 +299,9 @@ class TeamDriver(Driver):
 
         lookahead_y = self._compute_lookahead_y(car.motor.state)
 
-        # Target point on the lane center (read-axle frame: +X right, +Y forward)
+        # Target point on the lane center (rear-axle frame: +X right, +Y forward)
         target_x, target_y = self._compute_target_x(car, lines_info, lookahead_y)
 
-        # Temporary test for aiming outside the center on purpose
-        #target_x = target_x - math.copysign(min(abs(target_x), 0.05), target_x)
         if target_x is not None and target_y is not None:
             self.lost_frames = 0
 
@@ -325,7 +328,7 @@ class TeamDriver(Driver):
             if abs(self.steer) > 0.8 * MAX_CURVATURE:
                 print(f"t={car.t:6.2f}  tx={target_x:+.3f} ty={target_y:.3f}  "
                       f"Ld={lookahead_y:.2f}  steer={self.steer:+.2f}  v={car.motor.state:.2f} ")
-                print (f"steer_cmd={self.steer:+.2f} steer_act={car.steering.curvature_state:+.2f} tx={target_x:+.3f} ty={target_y:.3f}")
+                print(f"steer_cmd={self.steer:+.2f} steer_act={car.steering.curvature_state:+.2f} tx={target_x:+.3f} ty={target_y:.3f}")
         else:
             # Line lost: hold the last steering for a few frames, then straighten
             self.lost_frames += 1
@@ -335,6 +338,15 @@ class TeamDriver(Driver):
                 self.steer *= 0.85
             self.speed = 0.25
 
+        # Actualizeaza telemetria la fiecare cadru
+        self.telemetry.update(
+            error=target_x,
+            steer=self.steer,
+            speed=self.speed,
+            intersection_info=intersection_info,
+            car=car,
+            lines_info=lines_info
+        )
 
     def control(self, car):
         """Called every physics step (1000 Hz) by VirtualCar.step()."""
