@@ -3,9 +3,9 @@
 echo Download the sim24 folder from drive \(it gets automatically packed as zip\)
 echo put it the current folder and press ENTER to setup the environment \(you will be asked for root password to install python3-dev, python3-venv and build-essential\)
 read # pausing and waiting for ENTER
-unzip sim24*.zip \
-&& cd sim24 \
-&& sudo apt install python3-dev python3-venv build-essential \
+#unzip sim24*.zip \
+#&& cd sim24 \
+sudo apt install python3-dev python3-venv build-essential \
 && python3 -m venv --upgrade-deps venv \
 && source ./venv/bin/activate \
 && cd pixy2sim \
