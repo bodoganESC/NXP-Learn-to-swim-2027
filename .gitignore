@@ -54,3 +54,6 @@ snap/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Simulation telemetry and event logs
+logs/
